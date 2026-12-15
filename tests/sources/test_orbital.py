@@ -131,3 +131,30 @@ def test_eth_pagination_collects_all_pages():
     assert len(out) == 2
     assert get.call_count == 2
     assert get.call_args.args == ('https://satdb.ethz.ch/api/satellitedata/?page=2', None)
+
+
+def test_propagator_uses_matching_records_and_rejects_stale_queries(tmp_path):
+    from link_budget.orbits.propagation import OrbitPropagator
+    config = config_file(tmp_path)
+    omm = _tle_to_omm('ISS', LINE1, LINE2, 25544)
+    path = DataStore(config).orbital_file
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps([dict(omm, NORAD_CAT_ID=123), omm]))
+    propagator = OrbitPropagator(config)
+    assert len(propagator.sat_history) == 1
+    assert propagator.end_date-propagator.start_date == pd.Timedelta(days=1)
+    t = propagator.ts.from_datetime(pd.Timestamp('2024-01-15', tz='UTC').to_pydatetime())
+    assert propagator._nearest_epoch_satellite(t).model.satnum == 25544
+    t = propagator.ts.from_datetime(pd.Timestamp('2025-01-15', tz='UTC').to_pydatetime())
+    with pytest.raises(ValueError, match='close enough'):
+        propagator._nearest_epoch_satellite(t)
+
+
+def test_propagator_rejects_wrong_period_before_using_elements(tmp_path):
+    from link_budget.orbits.propagation import OrbitPropagator
+    config = config_file(tmp_path, start='2023-01-01', end='2023-12-31')
+    path = DataStore(config).orbital_file
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps([_tle_to_omm('ISS', LINE1, LINE2, 25544)]))
+    with pytest.raises(ValueError, match='Insufficient orbital coverage'):
+        OrbitPropagator(config)
