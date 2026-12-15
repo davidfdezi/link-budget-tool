@@ -5,7 +5,13 @@ run that first needed them, so changing a terminal or a study reuses them.
 """
 
 from contextlib import contextmanager
+import hashlib
+import json
 from pathlib import Path
+
+
+def _digest(identity):
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
 
 
 @contextmanager
@@ -29,3 +35,11 @@ class DataStore:
     @property
     def orbital_file(self):
         return self.root / 'orbital' / str(self.config['satellite']['cat_id']) / f'{self.period}.json'
+
+    def weather_file(self, station_id):
+        """Weather depends only on the coordinates and the model, so all orbits and terminals share it."""
+        location = self.config['locations'][station_id]
+        digest = _digest({'latitude': float(location['lat']), 'longitude': float(location['lon']),
+                          'source': 'open-meteo-historical-forecast', 'wind_speed_unit': 'm/s',
+                          'model': self.config['settings']['weather_model']})
+        return self.root / 'weather' / self.period / f'{station_id}_{digest}.parquet'

@@ -3,6 +3,7 @@
 import pytest
 import yaml
 
+from link_budget.core.datastore import DataStore
 from link_budget.core.runs import configuration_digest, run_paths
 from link_budget.core.study import load_study, run_config
 from support import ROOT
@@ -40,9 +41,21 @@ def test_run_configuration_holds_everything_the_calculation_needs(tmp_path):
     assert 'mission_logic' in config
 
 
+def test_changing_the_period_needs_no_code_and_keeps_inputs_apart(tmp_path):
+    first = run_config(load_study(study_file(tmp_path)), 'iss', 'named')
+    other_year = load_study(study_file(tmp_path, name='demo_2025', period={'start': '2025-01-01', 'end': '2025-12-31'}))
+    second = run_config(other_year, 'iss', 'named')
+    assert run_paths(second).root == tmp_path/'results/demo_2025/runs/iss/named'
+    assert DataStore(first).weather_file('a').parent.name == '2024-01-01_2024-12-31'
+    assert DataStore(second).weather_file('a').parent.name == '2025-01-01_2025-12-31'
+    assert DataStore(second).orbital_file == tmp_path/'data/orbital/25544/2025-01-01_2025-12-31.json'
+
+
 def test_a_study_can_change_the_settings_of_the_model(tmp_path):
+    base = run_config(load_study(study_file(tmp_path)), 'iss', 'named')
     other = run_config(load_study(study_file(tmp_path, settings={'weather_model': 'another'})), 'iss', 'named')
     assert other['settings']['weather_model'] == 'another'
+    assert DataStore(other).weather_file('a') != DataStore(base).weather_file('a')
 
 
 def test_a_study_can_override_parts_of_the_model(tmp_path):

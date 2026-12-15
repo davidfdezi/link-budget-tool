@@ -2,6 +2,9 @@
 # Every value names its source or is marked as an assumption of this model.
 settings:
   time_resolution_hz: 1  # Samples per second along each pass; assumption (resolution of the integration)
+  # One Open-Meteo model for every site: the default mixes models by location,
+  # which draws their domain borders on any comparison between sites.
+  weather_model: ukmo_global_deterministic_10km
 
 ################################################################################
 # ELEVATION MASK
