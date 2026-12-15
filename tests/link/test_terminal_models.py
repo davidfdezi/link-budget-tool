@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+from link_budget.link.terminals.receiver import MeasuredSensitivityReceiver
+from link_budget.link.terminals.transmission import FixedPowerThreshold
 from link_budget.link.terminals.transmitter import build_transmitter, GaussianFarFieldTransmitter
 
 
@@ -14,6 +16,17 @@ def transmitter(**changes):
                   tx_pointing_bias_rad=0.)
     config.update(changes)
     return GaussianFarFieldTransmitter(1550e-9, config)
+
+
+def measurement():
+    # Same reference, table IV APD-RFE100M (measured without background).
+    return dict(wavelength_m=1550e-9, test_data_rate_bps=125e6,
+                sensitivity_w=9.6e-9, target_uncoded_ber=1e-3,
+                modulation='ook', background_condition='no_background')
+
+
+def link():
+    return dict(wavelength_m=1550e-9, data_rate_bps=125e6, modulation='ook')
 
 
 def test_full_angle_fwhm_gain_matches_published_rounded_example():
@@ -99,3 +112,40 @@ def test_pointing_bias_must_be_explicit():
 def test_unknown_transmitter_model_is_rejected():
     with pytest.raises(ValueError, match='model'):
         build_transmitter(1550e-9, dict(model='unknown'))
+
+
+def test_measured_threshold_margin_and_qualification():
+    rx = MeasuredSensitivityReceiver(link(), measurement())
+    powers = np.array([0., 9.6e-9*.999, 9.6e-9, 19.2e-9])
+    margin = rx.margin_db(powers)
+    assert np.isneginf(margin[0])
+    assert margin[1] < 0
+    assert margin[2] == pytest.approx(0)
+    assert margin[3] == pytest.approx(3.01029995664)
+    policy = FixedPowerThreshold(125e6, rx.sensitivity_w)
+    np.testing.assert_array_equal(policy.rates_mbps(powers), [0., 0., 125., 125.])
+    assert rx.target_ber == 1e-3
+
+
+@pytest.mark.parametrize('field,value', [('data_rate_bps', 100e6), ('wavelength_m', 1545e-9), ('modulation', 'ppm')])
+def test_sensitivity_is_not_extrapolated_to_other_operating_points(field, value):
+    changed = link()
+    changed[field] = value
+    with pytest.raises(ValueError):
+        MeasuredSensitivityReceiver(changed, measurement())
+
+
+def test_background_condition_is_explicit_and_not_corrected_by_guessing():
+    changed = measurement()
+    changed['background_condition'] = 'daylight'
+    with pytest.raises(ValueError, match='background'):
+        MeasuredSensitivityReceiver(link(), changed)
+
+
+@pytest.mark.parametrize('power', [-1., np.nan, np.inf])
+def test_invalid_detector_power_is_rejected(power):
+    rx = MeasuredSensitivityReceiver(link(), measurement())
+    with pytest.raises(ValueError):
+        rx.margin_db([power])
+    with pytest.raises(ValueError):
+        FixedPowerThreshold(125e6, rx.sensitivity_w).rates_mbps([power])
