@@ -9,6 +9,8 @@ import hashlib
 import json
 from pathlib import Path
 
+GRID_VERSION = 1
+
 
 def _digest(identity):
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
@@ -21,6 +23,11 @@ def atomic_write(path):
     temporary = path.with_name(f'{path.name}.tmp')
     yield temporary
     temporary.replace(path)
+
+
+def grid_file(data_root, name, geometry):
+    """Land points of a grid, identified by its geometry: spacing, origin and named regions."""
+    return Path(data_root) / 'grids' / f"{name}_{_digest({'version': GRID_VERSION, **geometry})}.json"
 
 
 class DataStore:

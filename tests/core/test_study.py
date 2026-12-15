@@ -1,9 +1,10 @@
 """A study combines satellites, site sets and a period as data, and any period works."""
+import json
 
 import pytest
 import yaml
 
-from link_budget.core.datastore import DataStore
+from link_budget.core.datastore import DataStore, grid_file
 from link_budget.core.runs import configuration_digest, run_paths
 from link_budget.core.study import load_study, run_config
 from support import ROOT
@@ -66,6 +67,19 @@ def test_a_study_can_override_parts_of_the_model(tmp_path):
     assert 'time_resolution_hz' not in other['settings']
     assert other['settings']['start_date'] == base['settings']['start_date']
     assert configuration_digest(other) != configuration_digest(base)
+
+
+def test_grid_sites_come_from_the_generated_points(tmp_path):
+    study = load_study(study_file(tmp_path))
+    with pytest.raises(FileNotFoundError, match='has not been generated'):
+        run_config(study, 'iss', 'grid')
+    path = grid_file(study.data_root, 'grid', GRID)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'sites': {'g4000n00400w': {'lat': 40., 'lon': -4., 'alt': 500.}}}))
+    config = run_config(study, 'iss', 'grid')
+    assert config['locations'] == {'g4000n00400w': {'name': 'g4000n00400w', 'lat': 40., 'lon': -4., 'alt': 500.,
+                                                    'gs_type': 'small_aperture'}}
+    assert config['sites']['grid'] == GRID
 
 
 def test_runs_of_a_study_have_independent_identities(tmp_path):

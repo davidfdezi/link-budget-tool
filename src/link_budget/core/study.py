@@ -9,9 +9,11 @@ null value removes a key), so a sensitivity case needs no copy of the model.
 
 from copy import deepcopy
 from dataclasses import dataclass
+import json
 from pathlib import Path
 
 from link_budget.core.config import read_yaml
+from link_budget.core.datastore import grid_file
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,10 @@ class Study:
     root: Path  # Results of this study
     selection: dict
     comparison: dict
+
+    def grids(self):
+        """(name, geometry) of the site sets that are grids."""
+        return [(name, spec['grid']) for name, spec in self.site_sets.items() if 'grid' in spec]
 
 
 def _selected(names, catalog, kind):
@@ -63,7 +69,14 @@ def load_study(path):
 
 
 def _locations(study, name):
-    return deepcopy(study.site_sets[name]['locations'])
+    spec = study.site_sets[name]
+    if 'grid' not in spec:
+        return deepcopy(spec['locations'])
+    path = grid_file(study.data_root, name, spec['grid'])
+    if not path.is_file():
+        raise FileNotFoundError(f'Grid {name} has not been generated: {path}; run the grids step first')
+    return {site_id: {'name': site_id, **point, 'gs_type': spec['gs_type']}
+            for site_id, point in json.loads(path.read_text())['sites'].items()}
 
 
 def satellite_config(study, satellite):
@@ -79,6 +92,8 @@ def run_config(study, satellite, site_set):
     """Self-contained configuration of one satellite with one site set."""
     config = satellite_config(study, satellite)
     config['sites'] = {'name': site_set}
+    if 'grid' in study.site_sets[site_set]:
+        config['sites']['grid'] = deepcopy(study.site_sets[site_set]['grid'])
     config['locations'] = _locations(study, site_set)
     config['run'] = {'satellite': satellite}
     config['paths'] = config.pop('paths')  # Last, as in every stored run configuration
