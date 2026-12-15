@@ -1,11 +1,15 @@
 """The steps of a run: resuming, reports and the command line."""
 import json
+import logging
 import os
+import subprocess
+import sys
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
 
+from link_budget import cli
 from link_budget.core.datastore import DataStore
 from link_budget.core.results import pass_volumes_code, read_pass_volumes, SCENARIOS, write_pass_volumes
 from link_budget.core.runs import code_identity, prepare_run
@@ -245,6 +249,19 @@ def test_given_networks_are_scheduled_in_the_runs_that_hold_their_stations(tmp_p
     assert pd.read_csv(prepare_run(run_config(study, 'iss', 'refs')).table('single'))['real'].tolist() == [1.5e6]
 
 
+def test_the_schedule_command_keeps_the_columns_that_identify_the_networks_of_a_file(tmp_path, monkeypatch):
+    study = stored_study(tmp_path)
+    networks = tmp_path/'selection.csv'
+    pd.DataFrame({'n_stations': [1, 2], 'swapped_stations': ['b', 'b + c'], 'gain': [0., 1.]}).to_csv(networks)
+    monkeypatch.setattr(logging, 'basicConfig', lambda **options: None)  # Keep the log handlers of pytest
+    monkeypatch.setattr(sys, 'argv', ['link-budget', 'schedule', str(tmp_path/'demo.yml'), '--networks', str(networks),
+                                      '--column', 'swapped_stations', '--keep', 'n_stations', '--name', 'given'])
+    cli.main()
+    table = pd.read_csv(prepare_run(run_config(study, 'iss', 'net')).table('given'))
+    assert table.columns.tolist() == ['n_stations', 'stations', *SCENARIOS]
+    assert table[['n_stations', 'stations', 'real']].values.tolist() == [[1, 'b', 1e6], [2, 'b + c', 2e6]]
+
+
 @pytest.mark.parametrize('networks, name, options, message', [
     (['a'], 'annual', {}, 'cannot name'),
     (['a'], '../out', {}, 'cannot name'),
@@ -285,3 +302,11 @@ def test_the_orbits_step_tabulates_every_stored_orbit_of_the_study(tmp_path, mon
 def test_unknown_stations_are_rejected():
     with pytest.raises(ValueError, match='omt'):
         steps._restricted({'vgo': {}}, ['vgo', 'omt'])
+
+
+@pytest.mark.parametrize('command', [[], ['run'], ['schedule']])
+def test_command_help_works_from_any_directory(tmp_path, command):
+    result = subprocess.run([sys.executable, '-m', 'link_budget', *command, '--help'], cwd=tmp_path,
+                            env=dict(os.environ, MPLBACKEND='Agg'), capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert not list(tmp_path.iterdir())

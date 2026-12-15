@@ -24,6 +24,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.9"]
 
+[project.scripts]
+link-budget = "link_budget.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

@@ -1,10 +1,16 @@
 """Per-pass volumes, the annual and monthly tables built from them, and clean imports."""
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import pandas as pd
 import pytest
 
 from link_budget.core.results import pass_volumes, read_pass_volumes, result_files, SCENARIOS, VOLUME_COLUMNS
 from link_budget.reporting.summaries import generate_annual_summary, generate_monthly_summary
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def sample_results():
@@ -46,3 +52,21 @@ def test_unreadable_result_stops_the_summary_instead_of_counting_as_zero(tmp_pat
     with pytest.raises(ValueError, match='omt_pass_volumes'):
         generate(tmp_path, tmp_path/'summary.csv')
     assert list(tmp_path.glob('*.csv')) == []
+
+
+def test_active_modules_import_without_network_or_root_logging(tmp_path):
+    script = '''
+import importlib
+import logging
+from unittest.mock import patch
+modules = ['link_budget.cli', 'link_budget.workflow.steps']
+with patch('requests.sessions.Session.request', side_effect=AssertionError('network during import')):
+    for name in modules:
+        importlib.import_module(name)
+assert not logging.getLogger().handlers, 'module import configured root logging'
+'''
+    env = dict(os.environ, PYTHONPATH=str(ROOT), MPLBACKEND='Agg')
+    result = subprocess.run([sys.executable, '-c', script], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert not list(tmp_path.iterdir())
