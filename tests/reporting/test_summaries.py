@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from link_budget.core.results import pass_volumes, read_pass_volumes, result_files, SCENARIOS, VOLUME_COLUMNS
+from link_budget.reporting.summaries import generate_annual_summary, generate_monthly_summary
 
 
 def sample_results():
@@ -34,3 +35,14 @@ def test_old_per_sample_files_are_not_read_as_pass_volumes(tmp_path):
     pass_volumes(sample_results()).drop(columns='max_elevation_deg').to_parquet(path)
     with pytest.raises(ValueError, match='recompute the link step'):
         read_pass_volumes(path)
+
+
+@pytest.mark.parametrize('generate', [generate_annual_summary, generate_monthly_summary])
+def test_unreadable_result_stops_the_summary_instead_of_counting_as_zero(tmp_path, generate):
+    good = tmp_path / 'vgo_pass_volumes.parquet'
+    pass_volumes(sample_results()).to_parquet(good)
+    bad = tmp_path / 'omt_pass_volumes.parquet'
+    bad.write_bytes(b'not parquet')
+    with pytest.raises(ValueError, match='omt_pass_volumes'):
+        generate(tmp_path, tmp_path/'summary.csv')
+    assert list(tmp_path.glob('*.csv')) == []

@@ -1,15 +1,24 @@
-"""Schema and reading of per-pass volumes, the output of the link calculation."""
+"""Schema and storage of per-pass volumes, the output of the link calculation."""
 
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 from pyarrow.lib import ArrowException
+import pyarrow.parquet as pq
+
+from link_budget.core.datastore import atomic_write
 
 # Every per-sample column and table column of a scenario carries its name.
 SCENARIOS = ('ideal', 'pointing', 'atmosphere', 'weather', 'real')
 VOLUME_COLUMNS = {name: f'Data_{name}_Mbit' for name in SCENARIOS}
 PASS_COLUMNS = ['pass_id', 'start', 'end', 'max_elevation_deg', *SCENARIOS]
 VOLUMES_SUFFIX = '_pass_volumes.parquet'
+MARGIN_SUFFIX = '_margin_profile.parquet'
+CODE_METADATA_KEY = b'link_budget_code_sha256'
+MBIT_PER_TBIT = 1e6
+ANNUAL_TABLE, MONTHLY_TABLE = 'annual', 'monthly'
+SELECTION_TABLE, SWAP_TABLE, EXACT_TABLE = 'network_selection', 'network_selection_swaps', 'network_selection_exact'
 
 
 def pass_volumes(samples):
@@ -30,6 +39,27 @@ def result_files(data_dir):
     """Yield (station ID, path) of the per-pass volume files of a directory."""
     for path in sorted(Path(data_dir).glob(f'*{VOLUMES_SUFFIX}')):
         yield path.name.removesuffix(VOLUMES_SUFFIX), path
+
+
+def write_pass_volumes(passes, path, code):
+    """Store volumes stamped with the code that produced them.
+
+    The file appears only when complete, so an interrupted job leaves no partial
+    result that a summary would read or a later run would keep.
+    """
+    table = pa.Table.from_pandas(passes, preserve_index=False)
+    table = table.replace_schema_metadata({**table.schema.metadata, CODE_METADATA_KEY: code.encode()})
+    with atomic_write(path) as temporary:
+        pq.write_table(table, temporary)
+
+
+def pass_volumes_code(path):
+    """Code identity stamped on a volumes file; None if absent, unstamped or damaged."""
+    try:
+        value = (pq.read_schema(path).metadata or {}).get(CODE_METADATA_KEY)
+    except (OSError, ArrowException):
+        return None
+    return value.decode() if value else None
 
 
 def read_pass_volumes(path):

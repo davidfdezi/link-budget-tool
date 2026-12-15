@@ -1,12 +1,15 @@
 """Run directories: identity, snapshots and the code that produced the results."""
 import importlib.metadata
 import json
+from pathlib import Path
 import platform
 
+import pandas as pd
 import pytest
 
-from link_budget.core import runs
+from link_budget.core import results, runs
 from link_budget.core.config import read_yaml
+from link_budget.core.results import pass_volumes_code, read_pass_volumes, result_files, SCENARIOS, write_pass_volumes
 from link_budget.core.runs import configuration_digest, load_run, prepare_run, run_paths, RunPaths
 from support import default_config
 
@@ -55,3 +58,31 @@ def test_run_records_the_code_and_environment_that_created_it(tmp_path):
 def test_git_state_is_empty_outside_a_repository(tmp_path, monkeypatch):
     monkeypatch.setattr(runs, 'SOURCE_ROOT', tmp_path)
     assert runs._git_state() == {'commit': None, 'dirty': None}
+
+
+def station_volumes():
+    return pd.DataFrame({'pass_id': [0], 'start': pd.to_datetime(['2024-01-01T00:00Z']),
+                         'end': pd.to_datetime(['2024-01-01T00:05Z']), 'max_elevation_deg': [40.],
+                         **dict.fromkeys(SCENARIOS, [1.])})
+
+
+def test_volumes_keep_their_code_stamp_and_their_content(tmp_path):
+    target = tmp_path/'vgo_pass_volumes.parquet'
+    write_pass_volumes(station_volumes(), target, 'code')
+    assert pass_volumes_code(target) == 'code'
+    assert read_pass_volumes(target)['real'].tolist() == [1.]
+    assert pass_volumes_code(tmp_path/'missing.parquet') is None
+
+
+def test_interrupted_write_leaves_no_partial_result(tmp_path, monkeypatch):
+    target = tmp_path/'vgo_pass_volumes.parquet'
+    write_pass_volumes(station_volumes(), target, 'first')
+
+    def cut(table, where):
+        Path(where).write_bytes(b'partial')
+        raise OSError('disk full')
+    monkeypatch.setattr(results.pq, 'write_table', cut)
+    with pytest.raises(OSError, match='disk full'):
+        write_pass_volumes(station_volumes(), target, 'second')
+    assert pass_volumes_code(target) == 'first'
+    assert [station for station, _ in result_files(tmp_path)] == ['vgo']
