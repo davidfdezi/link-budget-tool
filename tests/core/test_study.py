@@ -99,3 +99,8 @@ def test_runs_of_a_study_have_independent_identities(tmp_path):
 def test_unknown_catalog_entries_list_the_available_ones(tmp_path, field, name):
     with pytest.raises(ValueError, match='available'):
         load_study(study_file(tmp_path, **{field: [name]}))
+
+
+def test_the_versioned_study_resolves():
+    study = load_study(ROOT/'configs/studies/iberia_2024_ukmo.yml')
+    assert set(study.site_sets) == {'observatories', 'iberia_25km'}

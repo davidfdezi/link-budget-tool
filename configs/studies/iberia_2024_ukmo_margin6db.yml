@@ -1,0 +1,13 @@
+# Sensitivity of iberia_2024_ukmo: 6 dB more link margin for every station, through 36 dBm of transmit power.
+name: iberia_2024_ukmo_margin6db
+model: ../model.yml
+catalog: ../catalog.yml
+settings: {weather_model: ukmo_global_deterministic_10km}
+paths: {data_root: ../../data, results_root: ../../results}
+period: {start: "2024-01-01", end: "2024-12-31"}
+satellites: [iss, skysat_c1, flying_laptop, sentinel_1a]
+sites: [observatories, iberia_25km]
+model_overrides:
+  transmitter: {tx_power_dbm: 36.0}
+selection: {sites: iberia_25km, size: 10, swaps_up_to: 10, exact_up_to: 2}
+comparison: {references: observatories, network: iberia_25km}

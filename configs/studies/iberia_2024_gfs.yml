@@ -1,0 +1,10 @@
+name: iberia_2024_gfs
+model: ../model.yml
+catalog: ../catalog.yml
+settings: {weather_model: gfs_global}
+paths: {data_root: ../../data, results_root: ../../results}
+period: {start: "2024-01-01", end: "2024-12-31"}
+satellites: [iss, skysat_c1, flying_laptop, sentinel_1a]
+sites: [observatories, iberia_25km]
+selection: {sites: iberia_25km, size: 10, swaps_up_to: 10, exact_up_to: 2}
+comparison: {references: observatories, network: iberia_25km}

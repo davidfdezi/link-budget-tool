@@ -1,0 +1,14 @@
+# Sensitivity of iberia_2024_ukmo: a sample is clear below 50 % cloud cover and blocked above.
+name: iberia_2024_ukmo_clouds50
+model: ../model.yml
+catalog: ../catalog.yml
+settings: {weather_model: ukmo_global_deterministic_10km}
+paths: {data_root: ../../data, results_root: ../../results}
+period: {start: "2024-01-01", end: "2024-12-31"}
+satellites: [iss, skysat_c1, flying_laptop, sentinel_1a]
+sites: [observatories, iberia_25km]
+model_overrides:
+  atmosphere:
+    clouds: {model: cloud_cover_threshold, clear_below_percent: 50}
+selection: {sites: iberia_25km, size: 10, swaps_up_to: 10, exact_up_to: 2}
+comparison: {references: observatories, network: iberia_25km}
