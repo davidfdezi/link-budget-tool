@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, UTC
+from functools import lru_cache
 import hashlib
 from importlib.metadata import PackageNotFoundError, requires, version
 import json
@@ -12,8 +13,12 @@ import subprocess
 
 import yaml
 
+from link_budget.core.results import MARGIN_SUFFIX, VOLUMES_SUFFIX
+
 PACKAGE = 'link-budget-tool'
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
+# What determines a volume from its passes and weather; figures or the CLI do not.
+CALCULATION_SOURCES = ('link', 'workflow/synchronize.py', 'core/results.py', 'reporting/margin.py')
 
 
 def _dependency_versions():
@@ -37,9 +42,22 @@ def _git_state():
         return {'commit': None, 'dirty': None}
 
 
+@lru_cache(maxsize=1)
+def code_identity():
+    """Digest of the calculation source and dependency versions that produce results."""
+    digest = hashlib.sha256()
+    sources = [SOURCE_ROOT / name for name in CALCULATION_SOURCES]
+    for path in sorted(file for source in sources for file in (source.rglob('*.py') if source.is_dir() else [source])
+                       if file.exists()):
+        digest.update(path.relative_to(SOURCE_ROOT).as_posix().encode())
+        digest.update(path.read_bytes())
+    digest.update(json.dumps(_dependency_versions(), sort_keys=True).encode())
+    return digest.hexdigest()
+
+
 def provenance():
-    """Code and environment of a run."""
-    return {'git': _git_state(),
+    """Code and environment of a run; code_sha256 identifies them for comparison."""
+    return {'code_sha256': code_identity(), 'git': _git_state(),
             'python': platform.python_version(), 'dependencies': _dependency_versions()}
 
 
@@ -71,6 +89,15 @@ class RunPaths:
 
     def figure(self, name):
         return self.figures / f'{name}_{self.satellite}.png'
+
+    def volumes_file(self, station_id):
+        return self.capacity / f'{station_id}{VOLUMES_SUFFIX}'
+
+    def margin_file(self, station_id):
+        return self.capacity / f'{station_id}{MARGIN_SUFFIX}'
+
+    def samples_file(self, station_id):
+        return self.capacity / f'{station_id}_samples.parquet'
 
 
 def configuration_digest(config):

@@ -6,16 +6,33 @@ from time import perf_counter
 import pandas as pd
 
 from link_budget.core.config import simulation_bounds
-from link_budget.core.datastore import DataStore, write_passes
+from link_budget.core.datastore import atomic_write, DataStore, write_passes
 from link_budget.core.parallel import run_station_jobs
+from link_budget.core.results import (
+    ANNUAL_TABLE,
+    MONTHLY_TABLE,
+    pass_volumes,
+    pass_volumes_code,
+    result_files,
+    write_pass_volumes,
+)
+from link_budget.core.runs import code_identity, load_run, prepare_run
 from link_budget.core.study import run_config, satellite_config
+from link_budget.link.budget import LinkBudget
 from link_budget.orbits.propagation import OrbitPropagator
+from link_budget.reporting.elevation import CLOSURE_TABLE, elevation_profile, ELEVATION_TABLE, pass_time_closure
+from link_budget.reporting.margin import margin_profile, MARGIN_TABLE, run_margins
 from link_budget.reporting.orbits import orbit_summary, ORBITS_TABLE
+from link_budget.reporting.summaries import (
+    generate_annual_summary,
+    generate_monthly_summary,
+)
 from link_budget.sites.grids import generate_grid
 from link_budget.sources.orbital import ensure_orbital_data, load_validated_history
 from link_budget.sources.weather import WeatherDownloader
+from link_budget.workflow.synchronize import synchronize
 
-STEPS = ('grids', 'weather', 'orbits', 'passes')  # In the order they run
+STEPS = ('grids', 'weather', 'orbits', 'passes', 'link', 'summary')  # In the order they run
 
 
 def propagate_station(station_id, config):
@@ -61,6 +78,78 @@ def run_weather_step(config, locations, refresh=False):
         downloader.process_and_save(station, downloader.fetch_station_data(station, location['lat'], location['lon']))
 
 
+def evaluate_station(station_id, config):
+    """Per-sample link budget of one site from its stored passes and weather."""
+    store = DataStore(config)
+    passes_file, weather_file = store.passes_file(station_id), store.weather_file(station_id)
+    if not passes_file.exists():
+        raise FileNotFoundError(f'Missing passes: {passes_file}; run the passes step first')
+    if not weather_file.exists():
+        raise FileNotFoundError(f'Missing hourly weather: {weather_file}; run the weather step first')
+    weather = pd.read_parquet(weather_file)
+    if not weather['wind_speed_unit'].eq('m/s').all():
+        raise ValueError('Unsupported wind speed units in stored weather')
+    return LinkBudget(config, station_id).evaluate(synchronize(pd.read_parquet(passes_file), weather))
+
+
+def process_station_link_budget(station_id, config, samples=False):
+    """Store the clear-sky margin profile and the per-pass volumes of one station, from the same samples;
+    the per-sample detail (about 10x larger) only on request."""
+    try:
+        paths = load_run(config)
+        results = evaluate_station(station_id, config)
+        if samples:
+            with atomic_write(paths.samples_file(station_id)) as temporary:
+                results.to_parquet(temporary, index=False)
+        profile = margin_profile(results, float(config['mission_logic']['min_elevation_deg']))
+        with atomic_write(paths.margin_file(station_id)) as temporary:
+            profile.to_parquet(temporary, index=False)
+        # Volumes come last: they mark the station as complete for a resumed run.
+        write_pass_volumes(pass_volumes(results), paths.volumes_file(station_id), code_identity())
+    except Exception as exc:
+        raise RuntimeError(f'Link budget failed for {station_id}: {exc}') from exc
+
+
+def run_link_step(config, locations, samples=False, refresh=False):
+    """Compute the stations without a result of the current code in this run.
+
+    Results of other code are recomputed, so resuming never keeps them by
+    accident; a warning remains if stations outside this call still hold them.
+    """
+    paths, code = prepare_run(config), code_identity()
+
+    def current(station):
+        return (pass_volumes_code(paths.volumes_file(station)) == code and paths.margin_file(station).exists()
+                and (not samples or paths.samples_file(station).exists()))
+    pending = [station for station in locations if refresh or not current(station)]
+    logging.info('Computing %d stations; reusing %d current results', len(pending), len(locations)-len(pending))
+    run_station_jobs(process_station_link_budget, [(station, config, samples) for station in pending])
+    stale = [station for station, path in result_files(paths.capacity) if pass_volumes_code(path) != code]
+    if stale:
+        logging.warning('%s mixes code versions: %d stations were computed by other code (%s, ...); '
+                        'recompute them before reporting', paths.root, len(stale), stale[0])
+
+
+def run_summary_step(config):
+    """Aggregate the volumes per station, month and peak elevation and gather the margin profiles, unless
+    the tables are already newer than all the volumes."""
+    paths = load_run(config)
+    tables = [paths.table(name) for name in (ANNUAL_TABLE, ELEVATION_TABLE, CLOSURE_TABLE, MARGIN_TABLE)]
+    volumes = [path.stat().st_mtime for _, path in result_files(paths.capacity)]
+    if not volumes:
+        logging.warning('No pass volumes in %s; nothing to summarise', paths.capacity)
+        return
+    if all(table.exists() and table.stat().st_mtime >= max(volumes) for table in tables):
+        return
+    generate_annual_summary(paths.capacity, paths.table(ANNUAL_TABLE))
+    generate_monthly_summary(paths.capacity, paths.table(MONTHLY_TABLE))
+    profile = elevation_profile(paths.capacity, float(config['link']['data_rate_bps']),
+                                float(config['mission_logic']['min_elevation_deg']))
+    profile.to_csv(paths.table(ELEVATION_TABLE), index=False)
+    pass_time_closure(profile).to_csv(paths.table(CLOSURE_TABLE), index=False)
+    run_margins(paths.capacity).to_csv(paths.table(MARGIN_TABLE), index=False)
+
+
 def _timed(name, step, *arguments, **options):
     logging.info('Starting %s', name)
     start = perf_counter()
@@ -68,7 +157,7 @@ def _timed(name, step, *arguments, **options):
     logging.info('Finished %s in %.2f s', name, perf_counter()-start)
 
 
-def run_study(study, steps=STEPS, satellites=None, site_sets=None, refresh=False):
+def run_study(study, steps=STEPS, satellites=None, site_sets=None, samples=False, refresh=False):
     """Run the selected steps for every satellite with every site set."""
     satellites, site_sets = satellites or list(study.satellites), site_sets or list(study.site_sets)
     if 'grids' in steps:
@@ -87,3 +176,7 @@ def run_study(study, steps=STEPS, satellites=None, site_sets=None, refresh=False
             locations = config['locations']
             if 'passes' in steps:
                 _timed(f'passes of {label}', run_passes_step, config, locations, refresh)
+            if 'link' in steps:
+                _timed(f'link budget of {label}', run_link_step, config, locations, samples, refresh)
+            if 'summary' in steps:
+                run_summary_step(config)

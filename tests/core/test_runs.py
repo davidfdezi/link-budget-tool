@@ -10,7 +10,7 @@ import pytest
 from link_budget.core import results, runs
 from link_budget.core.config import read_yaml
 from link_budget.core.results import pass_volumes_code, read_pass_volumes, result_files, SCENARIOS, write_pass_volumes
-from link_budget.core.runs import configuration_digest, load_run, prepare_run, run_paths, RunPaths
+from link_budget.core.runs import code_identity, configuration_digest, load_run, prepare_run, run_paths, RunPaths
 from support import default_config
 
 
@@ -50,9 +50,28 @@ def test_storage_location_does_not_change_the_identity():
 def test_run_records_the_code_and_environment_that_created_it(tmp_path):
     metadata = json.loads((prepare_run(default_config(tmp_path)).root/'metadata.json').read_text())
     recorded = metadata['provenance']
+    assert recorded['code_sha256'] == code_identity()
     assert recorded['dependencies']['numpy'] == importlib.metadata.version('numpy')
     assert recorded['python'] == platform.python_version()
     assert set(recorded['git']) == {'commit', 'dirty'}
+
+
+def test_code_identity_follows_the_calculation_only(tmp_path, monkeypatch):
+    (tmp_path/'link').mkdir()
+    (tmp_path/'reporting').mkdir()
+    (tmp_path/'link/model.py').write_text('GAIN = 1\n')
+    (tmp_path/'reporting/figure.py').write_text('COLOR = 1\n')
+    monkeypatch.setattr(runs, 'SOURCE_ROOT', tmp_path)
+
+    def identity():
+        code_identity.cache_clear()
+        return code_identity()
+    original = identity()
+    (tmp_path/'reporting/figure.py').write_text('COLOR = 2\n')
+    assert identity() == original
+    (tmp_path/'link/model.py').write_text('GAIN = 2\n')
+    assert identity() != original
+    code_identity.cache_clear()
 
 
 def test_git_state_is_empty_outside_a_repository(tmp_path, monkeypatch):
