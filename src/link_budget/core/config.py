@@ -8,6 +8,9 @@ import re
 import pandas as pd
 import yaml
 
+# Largest distance (days) from any instant of the period to the nearest orbital epoch, unless the catalog sets one.
+MAX_TLE_AGE_DAYS = 3.0
+
 
 class SimulationLoader(yaml.SafeLoader):
     """Safe YAML loader accepting scientific notation such as 100e6."""
@@ -58,3 +61,8 @@ def simulation_bounds(config):
     if last_day < start:
         raise ValueError('end_date must not precede start_date')
     return start, last_day + pd.Timedelta(days=1)
+
+
+def max_tle_age_days(satellite):
+    """Freshness limit of the orbital elements of a catalog satellite (days)."""
+    return float(satellite.get('max_tle_age_days', MAX_TLE_AGE_DAYS))
