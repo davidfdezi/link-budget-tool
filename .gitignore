@@ -1,0 +1,29 @@
+# Python caches and tooling
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Python packaging and local environments
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Downloaded inputs (orbital elements, weather): keep the folder, ignore contents
+/data/*
+!/data/.gitkeep
+
+# Simulation runs, summaries and plots: keep the folder, ignore contents
+/results/*
+!/results/.gitkeep
+
+# Local working documentation (references, reviews); not versioned
+/docs/
+
+# Generated data formats anywhere in the tree
+*.parquet
+*.parquet.tmp
+
+# Execution logs
+*.log
