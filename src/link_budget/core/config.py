@@ -1,8 +1,11 @@
-"""YAML configuration files."""
+"""YAML configuration files, their numeric values and UTC calendar bounds."""
 
+from datetime import datetime
+import math
 from pathlib import Path
 import re
 
+import pandas as pd
 import yaml
 
 
@@ -29,3 +32,29 @@ def read_yaml(path):
     if not isinstance(content, dict):
         raise ValueError(f'{path} must contain a YAML mapping')
     return content
+
+
+def number(section, name, owner, *, minimum=None, above=None, maximum=None):
+    """Finite numeric value of section[name], within [minimum, maximum] and above `above` when given.
+
+    A missing or non-numeric value is an error, never a default; `owner` names the
+    configuration block in the message.
+    """
+    try:
+        value = float(section[name])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f'{owner} requires explicit numeric {name}') from exc
+    if (not math.isfinite(value) or (minimum is not None and value < minimum)
+            or (above is not None and value <= above) or (maximum is not None and value > maximum)):
+        raise ValueError(f'Invalid {owner} parameter {name}: {value}')
+    return value
+
+
+def simulation_bounds(config):
+    """Return [start, end) in UTC, including the configured final calendar day."""
+    settings = config['settings']
+    start = pd.Timestamp(datetime.strptime(str(settings['start_date']), '%Y-%m-%d'), tz='UTC')
+    last_day = pd.Timestamp(datetime.strptime(str(settings['end_date']), '%Y-%m-%d'), tz='UTC')
+    if last_day < start:
+        raise ValueError('end_date must not precede start_date')
+    return start, last_day + pd.Timedelta(days=1)
