@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from link_budget.link.channel.atmosphere import kim_extinction_db_per_km
+from link_budget.link.channel.turbulence import aperture_averaging_factor
 
 
 @pytest.mark.parametrize('visibility, expected', [(.05, 340.), (.2, 85.), (.5, 34.)])
@@ -32,3 +33,9 @@ def test_high_visibility_regimes_preserve_published_step():
 def test_invalid_visibility_is_rejected(visibility):
     with pytest.raises(ValueError, match='visibility'):
         kim_extinction_db_per_km(visibility, 1550e-9)
+
+
+def test_aperture_averaging_matches_itu_formula_in_micrometres():
+    ratio = .3**2*np.sin(np.radians(30))/(2000*1.55)
+    expected = 1/(1+1.1e7*ratio**(7/6))
+    assert aperture_averaging_factor(.3, 1550e-9, np.radians(30), 2000) == pytest.approx(expected)
