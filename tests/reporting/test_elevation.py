@@ -1,10 +1,15 @@
 """Closed fraction and volume share of passes grouped by peak elevation."""
 
+import matplotlib
+
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
 
 from link_budget.core.results import SCENARIOS, write_pass_volumes
 from link_budget.reporting.elevation import elevation_bins, elevation_profile, pass_time_closure
+from link_budget.reporting.figures.elevation import elevation_figure
 
 
 def passes(peaks, minutes, real_mbit):
@@ -25,6 +30,8 @@ def test_passes_are_grouped_by_peak_elevation(tmp_path):
     assert table['passes_per_station'].tolist() == [2., .5]
     assert table['closed_fraction_real'].tolist() == pytest.approx([90000/180000, .5])
     assert table['volume_share_pct_real'].tolist() == pytest.approx([75., 25.])
+    plt.close(elevation_figure('test', {'set (terminal)': table}))
+    assert plt.get_fignums() == []
 
 
 def test_closed_fractions_are_weighted_by_pass_time():

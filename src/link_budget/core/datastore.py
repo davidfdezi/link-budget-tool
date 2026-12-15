@@ -30,6 +30,11 @@ def grid_file(data_root, name, geometry):
     return Path(data_root) / 'grids' / f"{name}_{_digest({'version': GRID_VERSION, **geometry})}.json"
 
 
+def basemap_file(data_root):
+    """Natural Earth 1:50m land polygons used by the maps."""
+    return Path(data_root) / 'basemaps' / 'ne_50m_land.shp'
+
+
 class DataStore:
     """Paths of the shared inputs of one run configuration."""
 

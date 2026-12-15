@@ -11,6 +11,8 @@ import pandas as pd
 
 from link_budget.core.results import read_pass_volumes, result_files, SCENARIOS
 
+ELEVATION_TABLE, CLOSURE_TABLE = 'elevation', 'closure'
+
 
 def elevation_bins(elevation_deg, mask_deg, bin_deg):
     """Lower edge of the elevation bin of each value: values below the mask are numerical noise of the mask
