@@ -2,7 +2,10 @@
 from copy import deepcopy
 from pathlib import Path
 
+import yaml
+
 from link_budget.core.config import read_yaml
+from link_budget.core.study import load_study
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,3 +30,21 @@ def default_config(root=None):
     config['paths'] = {'data_root': str(base/'data'), 'results_root': str(base/'results')}
     return config
 
+
+def network_study(tmp_path, **changes):
+    """Study of one reference station `a` and a network of candidates `b` and `c`, all named sites."""
+    (tmp_path/'catalog.yml').write_text(yaml.safe_dump({
+        'satellites': {'iss': {'name': 'ISS', 'cat_id': 25544}},
+        'sites': {'refs': {'locations': {'a': {'name': 'A', 'lat': 40., 'lon': -3., 'alt': 600.,
+                                               'gs_type': 'large_aperture'}}},
+                  'net': {'locations': {name: {'name': name, 'lat': 41., 'lon': -2., 'alt': 100.,
+                                               'gs_type': 'small_aperture'} for name in 'bc'}}}}))
+    (tmp_path/'model.yml').write_text((ROOT/'configs/model.yml').read_text())
+    spec = {'name': 'demo', 'model': 'model.yml', 'catalog': 'catalog.yml',
+            'paths': {'data_root': 'data', 'results_root': 'results'},
+            'period': {'start': '2024-01-01', 'end': '2024-12-31'}, 'satellites': ['iss'], 'sites': ['refs', 'net'],
+            'selection': {'sites': 'net', 'size': 2, 'swaps_up_to': 2, 'exact_up_to': 1},
+            'comparison': {'references': 'refs', 'network': 'net'}, **changes}
+    path = tmp_path/'demo.yml'
+    path.write_text(yaml.safe_dump(spec))
+    return load_study(path)

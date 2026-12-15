@@ -1,4 +1,5 @@
 """Contacts retain their visible time at midnight and simulation boundaries."""
+import copy
 from types import SimpleNamespace
 
 import numpy as np
@@ -6,8 +7,10 @@ import pandas as pd
 import pytest
 from skyfield.api import EarthSatellite, load, wgs84
 
+from link_budget.core.datastore import DataStore
 from link_budget.link.budget import LinkBudget
 from link_budget.orbits.propagation import OrbitPropagator
+from link_budget.workflow import steps
 from support import default_config
 
 
@@ -121,6 +124,20 @@ def test_midnight_segments_use_their_own_daily_orbital_model():
     assert second.requested_masks == [10.]
 
 
+def test_empty_propagation_replaces_stale_output(tmp_path, monkeypatch):
+    prop = propagator()
+    sat = SyntheticSatellite(prop.ts, [])
+    prop._nearest_epoch_satellite = lambda time: sat
+    monkeypatch.setattr(steps, 'OrbitPropagator', lambda config: prop)
+    config, _ = passes_config(tmp_path)
+    target = DataStore(config).passes_file('vgo')
+    target.parent.mkdir(parents=True)
+    target.write_text('obsolete output')
+    steps.propagate_station('vgo', config)
+    assert pd.read_parquet(target).empty
+    assert list(target.parent.iterdir()) == [target]  # No temporary file is left behind
+
+
 @pytest.mark.parametrize('hz', [.5, 1, 2])
 def test_real_sgp4_contact_across_midnight_matches_unsplit_event_search(hz):
     prop = propagator(hz)
@@ -177,6 +194,49 @@ def test_daily_orbital_model_is_the_epoch_nearest_to_the_chunk_centre():
     samples = prop._station_samples(None)
     assert len(samples) == 600
     assert second.requested_masks and not first.requested_masks
+
+
+def passes_config(tmp_path):
+    config = default_config(tmp_path)
+    orbital_file = DataStore(config).orbital_file
+    orbital_file.parent.mkdir(parents=True)
+    orbital_file.write_text('[]')
+    return config, orbital_file
+
+
+def test_passes_are_shared_data_identified_by_geometry_only(tmp_path):
+    config, orbital_file = passes_config(tmp_path)
+    reference = DataStore(config).passes_file('vgo')
+    assert reference.parent == tmp_path/'data/passes/25544/2024-01-01_2024-12-31'
+    # Terminals, atmosphere and the other stations do not change the passes.
+    changed = copy.deepcopy(config)
+    changed['receiver']['sensitivity_w'] *= 2
+    changed['atmosphere']['extinction']['model'] = 'none'
+    changed['locations'].pop('iac_esa')
+    assert DataStore(changed).passes_file('vgo') == reference
+    for edit in [lambda c: c['locations']['vgo'].update(lat=42.2),
+                 lambda c: c['locations']['vgo'].update(alt=10.),
+                 lambda c: c['mission_logic'].update(min_elevation_deg=15),
+                 lambda c: c['settings'].update(time_resolution_hz=2)]:
+        changed = copy.deepcopy(config)
+        edit(changed)
+        assert DataStore(changed).passes_file('vgo') != reference
+    orbital_file.write_text('[{}]')  # An updated archive invalidates the passes
+    assert DataStore(config).passes_file('vgo') != reference
+
+
+def test_stored_passes_are_reused_unless_refreshed(tmp_path, monkeypatch):
+    config, _ = passes_config(tmp_path)
+    target = DataStore(config).passes_file('vgo')
+    target.parent.mkdir(parents=True)
+    target.write_text('stored')
+    computed = []
+    monkeypatch.setattr(steps, 'run_station_jobs', lambda worker, jobs: computed.extend(job[0] for job in jobs))
+    steps.run_passes_step(config, config['locations'])
+    assert computed == ['iac_esa']
+    computed.clear()
+    steps.run_passes_step(config, config['locations'], refresh=True)
+    assert computed == ['vgo', 'iac_esa']
 
 
 def test_passes_follow_the_mask_where_the_event_search_is_off_by_minutes():
