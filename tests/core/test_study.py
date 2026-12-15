@@ -39,7 +39,7 @@ def test_run_configuration_holds_everything_the_calculation_needs(tmp_path):
     assert run_paths(config).root == tmp_path/'results/demo/runs/iss/named'
     assert run_paths(config).table('annual') == tmp_path/'results/demo/tables/named/annual_iss.csv'
     assert run_paths(config).figure('heatmap') == tmp_path/'results/demo/figures/named/heatmap_iss.png'
-    assert 'mission_logic' in config
+    assert 'link' in config and 'ground_optics' in config
 
 
 def test_changing_the_period_needs_no_code_and_keeps_inputs_apart(tmp_path):
@@ -60,12 +60,14 @@ def test_a_study_can_change_the_settings_of_the_model(tmp_path):
 
 
 def test_a_study_can_override_parts_of_the_model(tmp_path):
-    overrides = {'mission_logic': {'min_elevation_deg': 5}, 'settings': {'time_resolution_hz': None}}
+    overrides = {'atmosphere': {'extinction': {'layer_depth_km': None, 'layer_top_km_asl': 1.0},
+                                'clouds': {'model': 'cloud_cover_threshold', 'clear_below_percent': 50}}}
     base = run_config(load_study(study_file(tmp_path)), 'iss', 'named')
     other = run_config(load_study(study_file(tmp_path, model_overrides=overrides)), 'iss', 'named')
-    assert other['mission_logic'] == {'min_elevation_deg': 5}
-    assert 'time_resolution_hz' not in other['settings']
-    assert other['settings']['start_date'] == base['settings']['start_date']
+    model = base['atmosphere']['extinction']['model']
+    assert other['atmosphere']['extinction'] == {'model': model, 'layer_top_km_asl': 1.0}
+    assert other['atmosphere']['clouds'] == {'model': 'cloud_cover_threshold', 'clear_below_percent': 50}
+    assert other['atmosphere']['scintillation'] == base['atmosphere']['scintillation']
     assert configuration_digest(other) != configuration_digest(base)
 
 

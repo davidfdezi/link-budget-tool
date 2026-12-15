@@ -6,7 +6,9 @@ import pandas as pd
 import pytest
 from skyfield.api import EarthSatellite, load, wgs84
 
+from link_budget.link.budget import LinkBudget
 from link_budget.orbits.propagation import OrbitPropagator
+from support import default_config
 
 
 class SyntheticSatellite:
@@ -147,6 +149,19 @@ def test_real_sgp4_contact_across_midnight_matches_unsplit_event_search(hz):
     assert contact['timestamp'].min() < midnight < contact['timestamp'].max()
     assert contact['sample_duration_s'].sum() == pytest.approx((setting-rise).total_seconds(), abs=1.)
     assert (contact['elevation_deg'] >= prop.min_elevation_deg - .05).all()
+
+    # A stable, strong link isolates integration from the sensitivity threshold and fades.
+    config = default_config()
+    config['settings'].update(start_date='2024-01-15', end_date='2024-01-16', time_resolution_hz=hz)
+    config['transmitter']['tx_power_dbm'] = 60
+    config['link'].update(fade_model='mean_power', acquisition_time_s=0.)
+    result = LinkBudget(config, 'vgo').evaluate(contact.assign(
+        cloud_cover=40., visibility=50., wind_speed_10m=5.,
+    ))
+    assert result['Data_real_Mbps'].tolist() == pytest.approx([75.] * len(result))
+    assert result['Data_real_Mbit'].sum() == pytest.approx(
+        75 * (setting-rise).total_seconds(), abs=75.,
+    )
 
 
 def test_daily_orbital_model_is_the_epoch_nearest_to_the_chunk_centre():

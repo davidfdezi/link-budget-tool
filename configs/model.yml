@@ -11,3 +11,144 @@ settings:
 ################################################################################
 mission_logic:
   min_elevation_deg: 10  # Passes start and end at this elevation; assumption
+
+################################################################################
+# ATMOSPHERIC MODELS AND ASSUMPTIONS
+################################################################################
+atmosphere:
+  # Model identifiers are explicit; use "none" to omit a contribution.
+  extinction:
+    # Visibility-based extinction, haze as well as fog: I. I. Kim, B. McArthur, E. J. Korevaar,
+    # Proc. SPIE 4214, 26-37 (2001), doi:10.1117/12.417512, eqs. 6 and 9.
+    model: kim
+    # Uniform local layer above each station; assumption, not a measured height.
+    # Alternative: layer_top_km_asl, a fixed top above sea level that higher stations clear.
+    layer_depth_km: 1.0
+
+  scintillation:
+    model: hufnagel_valley_rytov
+    # Log-irradiance variance and aperture averaging (circular-aperture approximation, or none):
+    # ITU-R P.1622-1 (08/2022), eqs. 4b and 6-8.
+    aperture_averaging: itu_p1622
+    # Hufnagel-Valley profile of ITU-R P.1621-2 (07/2015), eq. 6, with its nominal ground-level C0;
+    # heights are above ground level, not ASL.
+    cn2_reference_m_neg_two_thirds: 1.7e-14
+    terminal_height_agl_m: 0.0  # Receive aperture height above local ground (ITU h0); assumption
+    integration_top_m_agl: 20000.0  # Upper limit of the profile integrals: ITU effective turbulence height Z
+    # RMS wind of the profile from the 10 m wind, ITU-R P.1621-2 eq. 5:
+    # wind_RMS² = wind_10m² + 33.11*wind_10m + 360.31.
+    wind_model: surface_empirical
+
+  clouds:
+    # Expected line-rate weight 1-cloud_cover/100; no power attenuation is inferred.
+    # Alternative: cloud_cover_threshold with clear_below_percent, an open or blocked link.
+    model: cloud_cover_fraction
+
+################################################################################
+# LINK OPERATING POINT
+################################################################################
+# Generic operating point; satellites provide orbital geometry only. Wavelength and line rate are
+# those of the receiver sensitivity anchor below (Giggenbach et al. 2023, table IV).
+link:
+  wavelength_m: 1550e-9
+  data_rate_bps: 125e6        # Line bit rate; FEC and protocol overhead are not deducted
+  modulation: ook
+
+################################################################################
+# TRANSMITTER: SOURCE, BEAM AND POINTING
+################################################################################
+transmitter:
+  # Independent generic optical transmitter; not a flight-terminal replica.
+  profile_id: generic_gaussian_1550
+  model: gaussian_far_field
+
+  # Operating point.
+  wavelength_m: 1550e-9
+  modulation: ook
+
+  # Source power, internal loss and divergence: the 1 W, -1 dB, 1 mrad FWHM transmitter of
+  # D. Giggenbach, M. T. Knopp, C. Fuchs, Int. J. Satell. Commun. Netw. (2023), doi:10.1002/sat.1478, table V.
+  # Mean source optical power before internal attenuation, not symbol-1 peak power.
+  tx_power_dbm: 30.0
+  tx_internal_loss_db: 1.0
+
+  # Far-field beam.
+  # Full-angle INTENSITY FWHM; not a half angle or a 1/e^2 width.
+  tx_divergence_fwhm_rad: 1e-3
+
+  # Transmitter pointing only: static boresight bias plus isotropic Gaussian jitter.
+  # OSIRISv1 downlinks showed a quasi-static offset at the FWHM radius (-3 dB, table V)
+  # and negligible fast jitter against a 1 mrad beam (Giggenbach et al. 2023, sec. VI).
+  tx_pointing_bias_rad: 500e-6  # FWHM/2: 3 dB constant loss
+  # Radial RMS = sqrt(E[r²]), not radial standard deviation or per-axis sigma.
+  tx_pointing_error_radial_rms_rad: 0.0
+
+################################################################################
+# RECEIVER: SENSITIVITY AND DETECTOR GEOMETRY
+################################################################################
+receiver:
+  # Independent generic receiver represented by an experimental sensitivity anchor.
+  profile_id: generic_ingaas_apd_125m
+  model: measured_sensitivity
+
+  # Operating conditions of the sensitivity reference: APD-RFE100M, 9.6 nW at 125 Mbps and BER 1e-3
+  # without background (Giggenbach et al. 2023, doi:10.1002/sat.1478, table IV).
+  wavelength_m: 1550e-9
+  modulation: ook
+  test_data_rate_bps: 125e6
+  # Mean optical power at the data detector, after ground receive optics.
+  sensitivity_w: 9.6e-9
+  target_uncoded_ber: 1e-3
+  background_condition: no_background  # Condition of the anchor measurement
+
+  # Direct illumination of a circular data detector.
+  # Geometry is separate from sensitivity; it is not inferred from the APD benchmark.
+  # Used with the focal-plane image and RX angular error to calculate mean capture.
+  detector_geometry:
+    shape: circular
+    # Photosensitive diameter; generic geometry independent of sensitivity. Precedent: the 200 µm InGaAs APD
+    # at 1550 nm / 125 Mbps of D. Giggenbach, R. Mata-Calvo, Applied Optics (2015), table III, case 7.
+    active_diameter_m: 200e-6
+
+################################################################################
+# GROUND RECEIVE OPTICS BY STATION CLASS
+################################################################################
+# Station classes built from the cited components and the marked assumptions: SCENARIO
+# ASSUMPTIONS, not validated specifications of a site's communications receiver.
+ground_optics:
+  large_aperture:
+    rx_optics_diameter_m: 1.0    # 1 m class of observatory OGS; assumption
+    rx_obscuration_ratio: 0.25   # Diameter ratio, not obscured area fraction; assumption
+    rx_optical_efficiency: 0.8  # Transmission before detector capture; assumed at 1550 nm
+
+    # Image at the data detector, before RX pointing displacement: short-exposure
+    # turbulent image from the per-sample Fried parameter (Cn² profile above).
+    focal_plane:
+      image_model: short_exposure_seeing
+      # 1 m ESA OGS at 1064 nm, geometry transferred to 1550 nm: D. Miklusis, Z. Sodnik,
+      # Proc. SPIE 11272, 112720T (2020), doi:10.1117/12.2550573, section 2.1.
+      effective_focal_length_m: 2.305
+
+    # Residual line-of-sight error of the ground terminal; independent of TX. Assumption: the
+    # tracking of the small class below.
+    pointing:
+      radial_rms_rad: 19.393e-6  # 4 arcsec total RMS; unbiased isotropic approximation
+
+  small_aperture:
+    # Celestron EdgeHD 11 specification: 279.4 mm aperture, 95 mm secondary, 2800 mm focal length.
+    rx_optics_diameter_m: 0.279
+    rx_obscuration_ratio: 0.34   # 95/279.4 mm, diameter ratio
+    rx_optical_efficiency: 0.8  # Transmission before detector capture; assumed at 1550 nm
+
+    # Image at the data detector, before RX pointing displacement: short-exposure
+    # turbulent image from the per-sample Fried parameter (Cn² profile above).
+    focal_plane:
+      image_model: short_exposure_seeing
+      # Derived: the 2800 mm telescope re-imaged by the 25 mm collimator (f2) and 10 mm lens (f4) of the
+      # ESA pypogs focal-plane assembly (pypogs.readthedocs.io, FPA build), 2800 x 10/25 mm.
+      effective_focal_length_m: 1.12
+
+    # Residual line-of-sight error of the ground terminal; independent of TX. Typical LEO tracking
+    # of ESA pypogs (github.com/esa/pypogs), 3-5 arcsec RMS in its ICSOS 2019 results.
+    pointing:
+      radial_rms_rad: 19.393e-6  # 4 arcsec total RMS; unbiased isotropic approximation

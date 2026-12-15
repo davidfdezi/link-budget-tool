@@ -5,7 +5,9 @@ import pytest
 from scipy.integrate import quad
 from scipy.special import j0, j1
 
+from link_budget.link.budget import LinkBudget
 from link_budget.link.channel.seeing import D_OVER_R0_MAX, encircled_energy, fried_parameter_m, SeeingDetectorCapture
+from support import default_config
 
 
 @pytest.mark.parametrize('radius', [.61, 1., 5., 16.])
@@ -31,3 +33,15 @@ def test_turbulence_and_rx_jitter_reduce_capture_monotonically():
     assert still.losses_db(np.array([.2]))[1] == pytest.approx(0., abs=1e-12)
     with pytest.raises(ValueError, match='outside the tabulated'):
         capture.losses_db(1/(2*D_OVER_R0_MAX))
+
+
+@pytest.mark.parametrize('change,match', [
+    (lambda c: c['ground_optics']['small_aperture']['focal_plane'].update(spot_radius_1e2_m=1e-5),
+     'derived from r0'),
+    (lambda c: c['atmosphere']['scintillation'].update(model='none'), 'Cn²'),
+])
+def test_turbulent_image_settings_are_explicit(change, match):
+    config = default_config()
+    change(config)
+    with pytest.raises(ValueError, match=match):
+        LinkBudget(config, 'vgo')

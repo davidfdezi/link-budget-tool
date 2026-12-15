@@ -24,7 +24,7 @@ def test_run_directory_rejects_another_configuration(tmp_path):
     config = default_config(tmp_path)
     run = prepare_run(config)
     snapshot = (run.root/'config.yml').read_bytes()
-    config['mission_logic']['min_elevation_deg'] = 5
+    config['link']['data_rate_bps'] = 200e6
     with pytest.raises(ValueError, match='different configuration'):
         prepare_run(config)
     assert (run.root/'config.yml').read_bytes() == snapshot
