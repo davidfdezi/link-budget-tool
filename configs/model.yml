@@ -1,0 +1,10 @@
+# Physical model of the link: independent of any satellite, site or period.
+# Every value names its source or is marked as an assumption of this model.
+settings:
+  time_resolution_hz: 1  # Samples per second along each pass; assumption (resolution of the integration)
+
+################################################################################
+# ELEVATION MASK
+################################################################################
+mission_logic:
+  min_elevation_deg: 10  # Passes start and end at this elevation; assumption

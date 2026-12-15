@@ -1,0 +1,7 @@
+# Catalog of satellites and site sets that studies select by name.
+
+# Real satellites supplying orbital geometry only (the optical terminal is generic).
+satellites:
+  iss:                      # 51.6°, 412-421 km; inclined, low (OPALS, ILLUMA-T class)
+    name: "ISS"
+    cat_id: 25544

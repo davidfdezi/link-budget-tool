@@ -1,0 +1,72 @@
+"""A study combines satellites, site sets and a period as data, and any period works."""
+
+import pytest
+import yaml
+
+from link_budget.core.runs import configuration_digest, run_paths
+from link_budget.core.study import load_study, run_config
+from support import ROOT
+
+GRID = {'spacing_km': 100, 'origin': [40.0, -4.0], 'regions': {'a': [[-8.0, 37.0], [0.0, 37.0], [0.0, 43.0]]}}
+
+
+def study_file(tmp_path, **changes):
+    (tmp_path/'catalog.yml').write_text(yaml.safe_dump({
+        'satellites': {'iss': {'name': 'ISS', 'cat_id': 25544}, 'other': {'name': 'OTHER', 'cat_id': 1}},
+        'sites': {'named': {'locations': {'a': {'name': 'A', 'lat': 40., 'lon': -3., 'alt': 600.,
+                                                'gs_type': 'large_aperture'}}},
+                  'grid': {'gs_type': 'small_aperture', 'grid': GRID}}}))
+    (tmp_path/'model.yml').write_text((ROOT/'configs/model.yml').read_text())
+    spec = {'name': 'demo', 'model': 'model.yml', 'catalog': 'catalog.yml',
+            'paths': {'data_root': 'data', 'results_root': 'results'},
+            'period': {'start': '2024-01-01', 'end': '2024-12-31'},
+            'satellites': ['iss', 'other'], 'sites': ['named', 'grid'], **changes}
+    path = tmp_path/'demo.yml'
+    path.write_text(yaml.safe_dump(spec))
+    return path
+
+
+def test_run_configuration_holds_everything_the_calculation_needs(tmp_path):
+    study = load_study(study_file(tmp_path))
+    config = run_config(study, 'iss', 'named')
+    assert config['satellite']['cat_id'] == 25544
+    assert list(config['locations']) == ['a']
+    assert config['sites'] == {'name': 'named'}
+    assert config['settings']['start_date'] == '2024-01-01'
+    assert config['paths'] == {'data_root': str(tmp_path/'data'), 'results_root': str(tmp_path/'results/demo')}
+    assert run_paths(config).root == tmp_path/'results/demo/runs/iss/named'
+    assert run_paths(config).table('annual') == tmp_path/'results/demo/tables/named/annual_iss.csv'
+    assert run_paths(config).figure('heatmap') == tmp_path/'results/demo/figures/named/heatmap_iss.png'
+    assert 'mission_logic' in config
+
+
+def test_a_study_can_change_the_settings_of_the_model(tmp_path):
+    other = run_config(load_study(study_file(tmp_path, settings={'weather_model': 'another'})), 'iss', 'named')
+    assert other['settings']['weather_model'] == 'another'
+
+
+def test_a_study_can_override_parts_of_the_model(tmp_path):
+    overrides = {'mission_logic': {'min_elevation_deg': 5}, 'settings': {'time_resolution_hz': None}}
+    base = run_config(load_study(study_file(tmp_path)), 'iss', 'named')
+    other = run_config(load_study(study_file(tmp_path, model_overrides=overrides)), 'iss', 'named')
+    assert other['mission_logic'] == {'min_elevation_deg': 5}
+    assert 'time_resolution_hz' not in other['settings']
+    assert other['settings']['start_date'] == base['settings']['start_date']
+    assert configuration_digest(other) != configuration_digest(base)
+
+
+def test_runs_of_a_study_have_independent_identities(tmp_path):
+    study = load_study(study_file(tmp_path))
+    reference = configuration_digest(run_config(study, 'iss', 'named'))
+    assert reference != configuration_digest(run_config(study, 'other', 'named'))
+    # The other site sets of the catalog do not enter this run.
+    catalog = yaml.safe_load((tmp_path/'catalog.yml').read_text())
+    catalog['sites']['grid']['gs_type'] = 'large_aperture'
+    (tmp_path/'catalog.yml').write_text(yaml.safe_dump(catalog))
+    assert configuration_digest(run_config(load_study(tmp_path/'demo.yml'), 'iss', 'named')) == reference
+
+
+@pytest.mark.parametrize('field,name', [('satellites', 'unknown'), ('sites', 'unknown')])
+def test_unknown_catalog_entries_list_the_available_ones(tmp_path, field, name):
+    with pytest.raises(ValueError, match='available'):
+        load_study(study_file(tmp_path, **{field: [name]}))
