@@ -8,11 +8,15 @@ The mean detector power of a scenario is the transmitter EIRP plus, in dB:
 - aligned detector clipping of the focal-plane image (all scenarios);
 - mean TX and RX pointing losses (pointing, real);
 - Kim extinction through a layer above the station (atmosphere, weather, real).
-  Scintillation has unit mean: it adds no mean loss.
+  Scintillation has unit mean: it adds no mean loss, only the fades of the outage.
 
-A scenario's rate is the line rate when its mean power reaches the receiver
-threshold. Clouds weight the rate of the weather and real scenarios by the
-clear-sky fraction. Received power is conditional on clear sky.
+The daytime sky background raises the receiver threshold from the atmosphere
+scenario on. A scenario's rate is the line rate during the fraction of time the
+power exceeds the threshold (fade_model outage: closed form under scintillation
+and TX jitter fades; mean_power: the full rate when the mean power reaches it).
+Clouds weight the rate of the weather and real scenarios by the clear-sky
+fraction; the real scenario also loses the acquisition time at the start of each
+pass and the samples near the Sun. Received power is conditional on clear sky.
 
 The physical terms are the functions of the channel and terminal modules and of
 this module; `LinkBudget.evaluate` only composes them.
@@ -28,6 +32,8 @@ from link_budget.link.channel.atmosphere import (
     extinction_layer_depth_km,
     extinction_loss_db,
 )
+from link_budget.link.channel.background import background_throughput_m2_sr, SkyBackground, sun_elevation_azimuth_deg
+from link_budget.link.channel.fading import outage_probability
 from link_budget.link.channel.seeing import fried_parameter_m
 from link_budget.link.channel.turbulence import (
     aperture_averaging_factor,
@@ -41,7 +47,9 @@ from link_budget.link.channel.turbulence import (
 )
 from link_budget.link.configuration import link_configuration
 
+SKY_SCENARIOS = ('atmosphere', 'weather', 'real')  # Background raises their threshold
 CLOUD_SCENARIOS = ('weather', 'real')  # Weighted by the clear-sky fraction
+OPERATIONAL_SCENARIO = 'real'  # Loses the acquisition time and the samples near the Sun
 # Smallest linear power ratio written in dB (-300 dB), so that zero power stays finite.
 POWER_RATIO_FLOOR = 1e-30
 # Slack for sample durations that are sums of floating-point steps.
@@ -80,6 +88,46 @@ def scintillation(turbulence, wavelength_m, aperture_diameter_m, averaging, wind
     return rytov, factor, factor*rytov
 
 
+def outage_fractions(powers_w, configuration, log_variance):
+    """Fraction of time below the sensitivity in each scenario (columns in the order of SCENARIOS).
+
+    `powers_w` are the mean detector powers with the background penalty applied
+    as an equivalent power reduction. Under fade_model outage the mean TX pointing
+    loss is replaced by its static (bias) part and the jitter fade, and the
+    scintillation fades act from the atmosphere scenario on.
+    """
+    transmission, transmitter = configuration.transmission, configuration.transmitter
+    line_rate_mbps = transmission.data_rate_bps / 1e6
+    outage = 1 - transmission.rates_mbps(powers_w) / line_rate_mbps
+    if configuration.fade_model != 'outage':
+        return outage
+    beta = transmitter.pointing_fade_exponent
+    random_pointing_db = transmitter.mean_pointing_loss_db - transmitter.static_pointing_loss_db
+    fades = {'ideal': (0., np.inf), 'pointing': (0., beta), 'atmosphere': (log_variance, np.inf),
+             'weather': (log_variance, np.inf), 'real': (log_variance, beta)}
+    for index, scenario in enumerate(SCENARIOS):
+        variance, exponent = fades[scenario]
+        peak = powers_w[:, index]
+        if np.isfinite(exponent):
+            peak = peak * 10**(random_pointing_db/10)
+        with np.errstate(divide='ignore', over='ignore'):  # Zero/denormal power: certain outage
+            ratio = np.divide(configuration.receiver.sensitivity_w, peak)
+        outage[:, index] = outage_probability(ratio, variance, exponent)
+    return outage
+
+
+def acquisition_fraction(samples, acquisition_time_s):
+    """Usable part of each sample after the acquisition time at the start of its pass."""
+    if acquisition_time_s == 0:
+        return np.ones(len(samples))
+    if 'pass_id' not in samples:
+        raise ValueError('acquisition_time_s requires the pass_id of each sample; propagate the passes again')
+    start = samples.groupby('pass_id')['timestamp'].transform('min')
+    durations = samples['sample_duration_s'].to_numpy()
+    elapsed_end = (samples['timestamp']-start).dt.total_seconds().to_numpy() + durations
+    return np.clip((elapsed_end-acquisition_time_s)/durations, 0., 1.)
+
+
 def checked_samples(samples, configuration):
     """Copy of the samples with UTC timestamps, after checking their intervals and inputs.
 
@@ -115,6 +163,8 @@ def checked_samples(samples, configuration):
         raise ValueError('elevation_deg must lie in (0, 90]')
     if (df['wind_speed_10m'] < 0).any():
         raise ValueError('wind_speed_10m must be nonnegative (m/s)')
+    if configuration.background is not None and 'azimuth_deg' not in df:
+        raise ValueError('daytime_sky background requires the satellite azimuth; propagate the passes again')
     return df
 
 
@@ -129,14 +179,21 @@ class LinkBudget:
             atmosphere.cn2_reference, atmosphere.terminal_height_agl_m, atmosphere.integration_top_m_agl)
             if atmosphere.scintillation_enabled else TurbulenceMoments.none())
         self.extinction_depth_km = extinction_layer_depth_km(atmosphere, c.altitude_m)
+        self.background = None
+        if c.background is not None:
+            throughput = background_throughput_m2_sr(
+                c.rx_diameter_m, c.rx_obscuration_ratio, c.rx_optical_efficiency,
+                c.background.detector_diameter_m, c.background.focal_length_m)
+            self.background = SkyBackground(c.background, throughput, c.data_rate_bps, c.receiver.target_ber)
 
     def evaluate(self, samples: pd.DataFrame) -> pd.DataFrame:
-        """Per-sample losses, powers, margins, rates and volumes, added to the samples.
+        """Per-sample losses, powers, margins, outage, rates and volumes, added to the samples.
 
         Units are in the column names, except cloud cover in percent, visibility in km
         and wind speed in m/s; each sample has its explicit sample_duration_s.
         Data_*_Mbps are rates and Data_*_Mbit volumes per sample.
-        Margins are mean power relative to the sensitivity, not an SNR or BER.
+        Margins are mean power relative to the sensitivity (penalized by the
+        background in the sky scenarios), not an SNR or BER.
         """
         c = self.configuration
         df = checked_samples(samples, c)
@@ -170,6 +227,18 @@ class LinkBudget:
         df['Scintillation_log_variance'] = log_variance
         df['Scintillation_rytov_above_one'] = rytov > 1.  # Beyond the weak-fluctuation regime
 
+        sun_elevation, sun_azimuth = sun_elevation_azimuth_deg(df['timestamp'], c.latitude_deg, c.longitude_deg)
+        df['Sun_elevation_deg'] = sun_elevation
+        df['Daylight'] = sun_elevation > 0
+        penalty_db, sun_excluded = np.zeros(len(df)), np.zeros(len(df), dtype=bool)
+        if self.background is not None:
+            separation, background_w, penalty_db, sun_excluded = self.background.evaluate(
+                df['elevation_deg'], df['azimuth_deg'], sun_elevation, sun_azimuth)
+            df['Sun_separation_deg'] = separation
+            df['Background_power_W'] = background_w
+        df['Penalty_background_dB'] = penalty_db
+        df['Sun_excluded'] = sun_excluded
+
         # Collected power precedes detector clipping, pointing and atmosphere.
         df['Prx_collected_dBm'] = (c.transmitter.eirp_dbm + df['L_fs_dB'] + self.rx_gain_db
                                    + ratio_db(c.rx_optical_efficiency))
@@ -179,11 +248,21 @@ class LinkBudget:
         df['Prx_weather_dBm'] = df['Prx_atmosphere_dBm']  # Clouds weight time, not conditional power
         df['Prx_real_dBm'] = df['Prx_atmosphere_dBm'] + df['L_pointing_dB']
 
+        # The background penalty is applied to qualification only, as an equivalent power reduction.
         powers_w = dbm_to_w(df[[f'Prx_{scenario}_dBm' for scenario in SCENARIOS]].to_numpy())
+        sky = np.array([scenario in SKY_SCENARIOS for scenario in SCENARIOS])
+        powers_w = powers_w * 10**(-np.outer(penalty_db, sky)/10)
         df[[f'Margin_{scenario}_dB' for scenario in SCENARIOS]] = c.receiver.margin_db(powers_w)
-        rates = c.transmission.rates_mbps(powers_w)
+        outage = outage_fractions(powers_w, c, log_variance)
+        line_rate_mbps = c.data_rate_bps / 1e6
+
+        df['Acquisition_fraction'] = acquisition_fraction(df, c.acquisition_time_s)
+        operational = df['Acquisition_fraction'].to_numpy() * ~sun_excluded
         for index, scenario in enumerate(SCENARIOS):
-            rate = rates[:, index]
+            df[f'Outage_{scenario}'] = outage[:, index]
+            rate = line_rate_mbps * (1 - outage[:, index])
+            if scenario == OPERATIONAL_SCENARIO:
+                rate = rate * operational
             if scenario in CLOUD_SCENARIOS:
                 rate = rate * df['clear_sky_fraction']
             df[f'Data_{scenario}_Mbps'] = rate

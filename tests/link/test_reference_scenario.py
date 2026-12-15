@@ -20,6 +20,12 @@ def samples():
 def test_default_reference_uses_measured_power_margin_and_line_volume():
     result = LinkBudget(default_config(), 'vgo').evaluate(samples())
     assert len(result.filter(regex='^Margin_').columns) == 5
+    # Default fade_model outage: expected line volume is the time above sensitivity.
+    assert 0 < result['Outage_real'].iloc[0] < 1
+    # The real scenario also removes the configured acquisition time at the start of the pass.
+    assert result['Acquisition_fraction'].tolist() == [0., 0.]
+    np.testing.assert_allclose(result['Data_atmosphere_Mbit'], 125.*(1-result['Outage_atmosphere']))
+    np.testing.assert_allclose(result['Data_real_Mbit'], [0., 0.])
     np.testing.assert_allclose(result['Margin_real_dB'],
                                result['Prx_real_dBm']-10*np.log10(9.6e-9*1000))
     # Cloud weighting changes expected volume, not the conditional optical power.

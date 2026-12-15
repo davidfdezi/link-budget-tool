@@ -121,3 +121,26 @@ def background_throughput_m2_sr(diameter_m, obscuration_ratio, optical_efficienc
     receive-optics transmission (m²·sr)."""
     area_m2 = np.pi*(diameter_m/2)**2*(1-obscuration_ratio**2)
     return area_m2*field_of_view_sr(detector_diameter_m, focal_length_m)*optical_efficiency
+
+
+class SkyBackground:
+    """Daytime blue-sky background at the detector and the sensitivity penalty it causes.
+
+    The background is a sensitivity penalty, not a power loss; samples closer to
+    the Sun than the exclusion angle are flagged for removal from the real scenario.
+    """
+
+    def __init__(self, settings, throughput_m2_sr, data_rate_bps, target_ber):
+        self.filter_bandwidth_nm = settings.filter_bandwidth_nm
+        self.sun_exclusion_deg = settings.sun_exclusion_deg
+        self.throughput_m2_sr = throughput_m2_sr
+        self.penalty = ApdBackgroundPenalty(data_rate_bps, target_ber)
+
+    def evaluate(self, elevation_deg, azimuth_deg, sun_elevation_deg, sun_azimuth_deg):
+        """Sun separation (deg), background power (W), penalty (dB) and Sun exclusion of each sample."""
+        daylight = np.asarray(sun_elevation_deg) > 0
+        separation = angular_separation_deg(elevation_deg, azimuth_deg, sun_elevation_deg, sun_azimuth_deg)
+        power_w = np.where(daylight, sky_radiance(np.asarray(elevation_deg, dtype=float))
+                           * self.filter_bandwidth_nm*self.throughput_m2_sr, 0.)
+        excluded = daylight & (separation < self.sun_exclusion_deg)
+        return separation, power_w, self.penalty.penalty_db(power_w), excluded

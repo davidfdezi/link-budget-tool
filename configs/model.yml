@@ -53,6 +53,10 @@ link:
   wavelength_m: 1550e-9
   data_rate_bps: 125e6        # Line bit rate; FEC and protocol overhead are not deducted
   modulation: ook
+  fade_model: outage  # Time below sensitivity under TX jitter and scintillation fades
+  # No data at the start of each pass (from the elevation mask); real scenario only.
+  # TBIRD: complete acquisition within ~20 s of uplink detection (SmallSat 2023, SSC23-I-03).
+  acquisition_time_s: 20.0
 
 ################################################################################
 # TRANSMITTER: SOURCE, BEAM AND POINTING
@@ -100,6 +104,16 @@ receiver:
   sensitivity_w: 9.6e-9
   target_uncoded_ber: 1e-3
   background_condition: no_background  # Condition of the anchor measurement
+
+  # Daytime blue-sky background at 1550 nm (Giggenbach 2022, Sensors, tables 1/A1, eqs. 18/22).
+  # Applied as a relative APD sensitivity penalty to the anchor when the Sun is above the horizon.
+  background:
+    model: daytime_sky
+    filter_bandwidth_nm: 40.0  # C-band filter as in Giggenbach 2022 table 2; assumption
+    # Real-scenario exclusion around the Sun. JPL OCTL 1 m daytime telescope operates
+    # as close as 10° to the Sun (Wilson 2006, AMOS); 5° in its later description as
+    # OGS1 (Roberts et al. 2016). Commercial telescopes without louvers may need more.
+    sun_exclusion_deg: 10.0
 
   # Direct illumination of a circular data detector.
   # Geometry is separate from sensitivity; it is not inferred from the APD benchmark.
