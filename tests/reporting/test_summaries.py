@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from link_budget.core.results import pass_volumes, SCENARIOS, VOLUME_COLUMNS
+from link_budget.core.results import pass_volumes, read_pass_volumes, result_files, SCENARIOS, VOLUME_COLUMNS
 
 
 def sample_results():
@@ -25,3 +25,12 @@ def test_pass_volumes_integrate_each_pass_with_its_exact_interval():
     assert passes[list(SCENARIOS)].sum(axis=1).tolist() == [15., 35.]
     with pytest.raises(ValueError, match='pass_id'):
         pass_volumes(sample_results().drop(columns='pass_id'))
+
+
+def test_old_per_sample_files_are_not_read_as_pass_volumes(tmp_path):
+    sample_results().to_parquet(tmp_path / 'vgo_samples.parquet')
+    assert list(result_files(tmp_path)) == []
+    path = tmp_path / 'vgo_pass_volumes.parquet'
+    pass_volumes(sample_results()).drop(columns='max_elevation_deg').to_parquet(path)
+    with pytest.raises(ValueError, match='recompute the link step'):
+        read_pass_volumes(path)
