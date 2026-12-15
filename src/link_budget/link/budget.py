@@ -1,7 +1,7 @@
 """Optical downlink budget of one station at every sample of its passes.
 
 Each sample is evaluated in five scenarios, which suffix its columns: `ideal`,
-`pointing`, `atmosphere`, `weather` and `real`.
+`pointing`, `atmosphere`, `weather` and `real`; see the README.
 The mean detector power of a scenario is the transmitter EIRP plus, in dB:
 
 - free-space loss and receive-aperture gain, times the receive-optics transmission;

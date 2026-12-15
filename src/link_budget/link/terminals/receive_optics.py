@@ -4,6 +4,7 @@ Two image models: a fixed Gaussian image (circular aperture integration: Khwaja
 and Reza, doi:10.1364/AO.58.001048) or the short-exposure turbulent image derived
 from r0 (seeing.py). In both, the jitter convolution follows from unbiased
 isotropic Gaussian displacement, and the image excludes this displacement.
+See README for assumptions.
 """
 
 import numpy as np
