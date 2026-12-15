@@ -1,7 +1,95 @@
 # Catalog of satellites and site sets that studies select by name.
 
 # Real satellites supplying orbital geometry only (the optical terminal is generic).
+# Altitudes in 2024, from the downloaded elements. max_tle_age_days: maximum distance
+# to the nearest epoch anywhere in the period; sources are combined for coverage.
+# Sentinel-2A/2B, MetOp-B and NOAA-20 (~800 km) were rejected: the public archives
+# lack 2024 elements after 21 February.
 satellites:
   iss:                      # 51.6°, 412-421 km; inclined, low (OPALS, ILLUMA-T class)
     name: "ISS"
     cat_id: 25544
+    max_tle_age_days: 3
+    orbital_sources: [satchecker, eth]
+  skysat_c1:                # 97.1° SSO, 472-478 km; low Earth-observation SSO
+    name: "SKYSAT-C1"
+    cat_id: 41601
+    max_tle_age_days: 3
+    orbital_sources: [satchecker, eth]
+  flying_laptop:            # 97.4° SSO, 575-585 km; host of the OSIRISv1 terminal
+    name: "FLYING LAPTOP"
+    cat_id: 42831
+    max_tle_age_days: 3
+    orbital_sources: [satchecker, eth]
+  sentinel_1a:              # 98.2° SSO, 696 km; reference orbit of Fuchs et al. 2018
+    name: "SENTINEL-1A"
+    cat_id: 39634
+    max_tle_age_days: 3
+    orbital_sources: [satchecker, eth]
+
+# Named sites, or a grid generated once into data/grids/. Grid nodes are spacing_km
+# from their six neighbours and the grid passes through origin. Land is Copernicus
+# DEM altitude (Open-Meteo) above 0 m, which is also the site altitude; the region
+# polygons only cut off what land alone does not separate, and every region takes
+# the nodes of the same lattice.
+sites:
+  # Large OGS at astronomical observatories, at the coordinates and altitude each
+  # observatory publishes: OSN (IAA-CSIC), OdM (IEEC), OAJ (CEFCA), OAO (Universitat de
+  # València) and Yebes (IGN). Calar Alto (CAHA) publishes only its altitude.
+  observatories:
+    locations:
+      snv:
+        name: "Sierra_Nevada_OSN"
+        lat: 37.064167  # 37°03'51" N
+        lon: -3.384722  # 3°23'05" W
+        alt: 2896
+        gs_type: "large_aperture"
+
+      caha:
+        name: "Calar_Alto"
+        lat: 37.223611  # 37°13'25" N
+        lon: -2.546111  # 2°32'46" W
+        alt: 2168
+        gs_type: "large_aperture"
+
+      omt:
+        name: "Montsec_OAdM"
+        lat: 42.051701  # 42°03'06.12" N
+        lon: 0.729706  # 0°43'46.94" E
+        alt: 1570
+        gs_type: "large_aperture"
+
+      oaj:
+        name: "Javalambre_OAJ"
+        lat: 40.041297  # 40°02'28.67" N
+        lon: -1.016417  # 1°00'59.10" W
+        alt: 1957
+        gs_type: "large_aperture"
+
+      aov:
+        name: "Aras_de_los_Olmos"
+        lat: 39.945000  # 39°56'42.00" N
+        lon: -1.101500  # 1°06'05.40" W
+        alt: 1280
+        gs_type: "large_aperture"
+
+      yebes:
+        name: "Yebes"
+        lat: 40.525333  # 40°31'31.2" N
+        lon: -3.088139  # 3°05'17.3" W
+        alt: 980
+        gs_type: "large_aperture"
+
+  iberia_25km:
+    gs_type: small_aperture     # Every node as a portable station
+    grid:
+      spacing_km: 25
+      origin: [40.0, -4.0]      # [lat, lon]: centre of the peninsula
+      regions:                  # Name: [lon, lat] vertices
+        # Mainland Spain and Portugal over the surrounding sea, excluding France
+        # (Pyrenees border), North Africa and the Balearic Islands.
+        peninsula: [[-10.0, 44.2], [-1.78, 43.37], [-1.4, 43.05], [-0.7, 42.85], [0.0, 42.7],
+                    [0.7, 42.85], [1.45, 42.6], [1.73, 42.5], [2.2, 42.42], [3.17, 42.43],
+                    [3.5, 42.4], [3.5, 41.6], [1.5, 40.6], [0.6, 39.6], [0.6, 38.9],
+                    [0.0, 38.0], [-1.0, 37.2], [-2.3, 36.4], [-4.5, 36.3], [-5.6, 35.97],
+                    [-7.0, 36.5], [-10.0, 36.5]]
