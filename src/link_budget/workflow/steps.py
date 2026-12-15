@@ -1,6 +1,7 @@
 """Steps of a study: read the inputs, calculate each run and store the results."""
 
 import logging
+import re
 from time import perf_counter
 
 import pandas as pd
@@ -10,29 +11,41 @@ from link_budget.core.datastore import atomic_write, DataStore, write_passes
 from link_budget.core.parallel import run_station_jobs
 from link_budget.core.results import (
     ANNUAL_TABLE,
+    EXACT_TABLE,
     MONTHLY_TABLE,
+    pass_intervals,
     pass_volumes,
     pass_volumes_code,
     result_files,
+    SCENARIOS,
+    SELECTION_TABLE,
+    SWAP_TABLE,
     write_pass_volumes,
 )
-from link_budget.core.runs import code_identity, load_run, prepare_run
+from link_budget.core.runs import code_identity, load_run, prepare_run, run_paths
 from link_budget.core.study import run_config, satellite_config
 from link_budget.link.budget import LinkBudget
+from link_budget.network.selection import NetworkVolume, select_network
 from link_budget.orbits.propagation import OrbitPropagator
+from link_budget.reporting.comparisons import COMPARISON_TABLE, reference_comparison
 from link_budget.reporting.elevation import CLOSURE_TABLE, elevation_profile, ELEVATION_TABLE, pass_time_closure
+from link_budget.reporting.figures.report import draw_study
 from link_budget.reporting.margin import margin_profile, MARGIN_TABLE, run_margins
 from link_budget.reporting.orbits import orbit_summary, ORBITS_TABLE
 from link_budget.reporting.summaries import (
     generate_annual_summary,
     generate_monthly_summary,
+    selection_tables,
+    site_volumes,
 )
 from link_budget.sites.grids import generate_grid
 from link_budget.sources.orbital import ensure_orbital_data, load_validated_history
 from link_budget.sources.weather import WeatherDownloader
 from link_budget.workflow.synchronize import synchronize
 
-STEPS = ('grids', 'weather', 'orbits', 'passes', 'link', 'summary')  # In the order they run
+STEPS = ('grids', 'weather', 'orbits', 'passes', 'link', 'summary', 'select', 'figures')  # In the order they run
+STEP_TABLES = (ANNUAL_TABLE, MONTHLY_TABLE, ELEVATION_TABLE, CLOSURE_TABLE, SELECTION_TABLE, SWAP_TABLE, EXACT_TABLE,
+               COMPARISON_TABLE, MARGIN_TABLE)
 
 
 def propagate_station(station_id, config):
@@ -150,6 +163,77 @@ def run_summary_step(config):
     run_margins(paths.capacity).to_csv(paths.table(MARGIN_TABLE), index=False)
 
 
+def select_stations(config, size, scenario='real', fixed=(), exclude=(), exact_up_to=0, swaps_up_to=0):
+    """Choose the best network among the sites of a run and store the tables."""
+    paths, candidates = load_run(config), list(config['locations'])
+    tables = select_network(pass_intervals(paths.capacity, candidates), candidates, size, scenario,
+                            fixed, exclude, exact_up_to, swaps_up_to)
+    for table, name in zip(tables, (SELECTION_TABLE, SWAP_TABLE, EXACT_TABLE)):
+        if not table.empty:
+            table.to_csv(paths.table(name), index=False)
+    return tables
+
+
+def compare_references(study, satellite):
+    """Network size that matches each reference station of the study, from the selection of the network
+    and the summary of the references; skipped with a warning until the references have their summary."""
+    network = run_config(study, satellite, study.comparison['network'])
+    references = run_config(study, satellite, study.comparison['references'])
+    if not run_paths(references).table(ANNUAL_TABLE).is_file():
+        logging.warning('No summary of %s for %s yet; the comparison with its stations is not written',
+                        study.comparison['references'], satellite)
+        return
+    table = reference_comparison(site_volumes(references), *selection_tables(network))
+    table.to_csv(load_run(network).table(COMPARISON_TABLE), index=False)
+
+
+def networks_from(stations=None, path=None, column='stations', keep=()):
+    """Networks to schedule: one from a list of stations, or one per row of a CSV file whose `column` holds
+    station IDs joined by ' + '. The columns `keep` of the file identify each network in the result."""
+    if path is None:
+        return pd.DataFrame({'stations': [' + '.join(stations)]})
+    table = pd.read_csv(path)
+    missing = [name for name in (column, *keep) if name not in table]
+    if missing:
+        raise ValueError(f'{path} has no column {", ".join(missing)}')
+    clashing = sorted({'stations', *SCENARIOS} & set(keep))
+    if clashing:
+        raise ValueError(f'Kept columns would clash with the result: {", ".join(clashing)}')
+    return table[list(keep)].assign(stations=table[column])
+
+
+def schedule_networks(study, networks, name, satellites=None, site_sets=None):
+    """Scheduled volume (Mbit) of each network in every scenario, as table `name` of every run.
+
+    The networks come from `networks_from`; they may have been selected in another study, whose
+    networks are then evaluated with the passes of this one. Without `site_sets`, the runs are those
+    whose site set holds every station of the networks.
+    """
+    if not re.fullmatch(r'[\w-]+', name) or name in STEP_TABLES:
+        raise ValueError(f'{name!r} cannot name a schedule: use letters, digits, - and _, and no table of the steps '
+                         f'({", ".join(STEP_TABLES)})')
+    lists = [stations.split(' + ') for stations in networks['stations']]
+    if any(len(set(stations)) != len(stations) for stations in lists):
+        raise ValueError('A network must not repeat a station')
+    needed = sorted({station for stations in lists for station in stations})
+    written = 0
+    for satellite in satellites or study.satellites:
+        for site_set in site_sets or study.site_sets:
+            config = run_config(study, satellite, site_set)
+            if not site_sets and not set(needed) <= set(config['locations']):
+                continue
+            _restricted(config['locations'], needed)
+            paths = load_run(config)
+            volume = NetworkVolume(pass_intervals(paths.capacity, needed))
+            table = networks.assign(**{scenario: [volume(stations, scenario) for stations in lists]
+                                       for scenario in SCENARIOS})
+            table.to_csv(paths.table(name), index=False)
+            logging.info('Saved the schedule of %d networks to %s', len(table), paths.table(name))
+            written += 1
+    if not written:
+        raise ValueError(f'No site set of the study holds every station of the networks: {", ".join(needed)}')
+
+
 def _timed(name, step, *arguments, **options):
     logging.info('Starting %s', name)
     start = perf_counter()
@@ -157,7 +241,16 @@ def _timed(name, step, *arguments, **options):
     logging.info('Finished %s in %.2f s', name, perf_counter()-start)
 
 
-def run_study(study, steps=STEPS, satellites=None, site_sets=None, samples=False, refresh=False):
+def _restricted(locations, stations):
+    if not stations:
+        return locations
+    unknown = sorted(set(stations) - set(locations))
+    if unknown:
+        raise ValueError(f'Unknown stations for this site set: {", ".join(unknown)}')
+    return {station: locations[station] for station in stations}
+
+
+def run_study(study, steps=STEPS, satellites=None, site_sets=None, stations=None, samples=False, refresh=False):
     """Run the selected steps for every satellite with every site set."""
     satellites, site_sets = satellites or list(study.satellites), site_sets or list(study.site_sets)
     if 'grids' in steps:
@@ -167,16 +260,25 @@ def run_study(study, steps=STEPS, satellites=None, site_sets=None, samples=False
     if 'weather' in steps:  # Shared by all satellites
         for site_set in site_sets:
             config = run_config(study, satellites[0], site_set)
-            _timed(f'weather of {site_set}', run_weather_step, config, config['locations'], refresh)
+            _timed(f'weather of {site_set}', run_weather_step, config,
+                   _restricted(config['locations'], stations), refresh)
     if 'orbits' in steps:
         _timed('orbits', run_orbits_step, study, satellites, refresh)
     for satellite in satellites:
         for site_set in site_sets:
             config, label = run_config(study, satellite, site_set), f'{satellite}/{site_set}'
-            locations = config['locations']
+            locations = _restricted(config['locations'], stations)
             if 'passes' in steps:
                 _timed(f'passes of {label}', run_passes_step, config, locations, refresh)
             if 'link' in steps:
                 _timed(f'link budget of {label}', run_link_step, config, locations, samples, refresh)
             if 'summary' in steps:
                 run_summary_step(config)
+            if 'select' in steps and site_set == study.selection.get('sites'):
+                options = {key: value for key, value in study.selection.items() if key != 'sites'}
+                _timed(f'selection of {label}', select_stations, config, **options)
+        # After every site set of the satellite, so the references have their summary
+        if 'select' in steps and study.comparison.get('network') in site_sets:
+            compare_references(study, satellite)
+    if 'figures' in steps:
+        _timed('figures', draw_study, study, satellites, site_sets)

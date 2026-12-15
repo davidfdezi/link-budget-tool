@@ -2,6 +2,7 @@
 import json
 import os
 
+import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
 
@@ -9,7 +10,9 @@ from link_budget.core.datastore import DataStore
 from link_budget.core.results import pass_volumes_code, read_pass_volumes, SCENARIOS, write_pass_volumes
 from link_budget.core.runs import code_identity, prepare_run
 from link_budget.core.study import run_config
+from link_budget.reporting.figures.networks import network_curve
 from link_budget.reporting.margin import margin_profile
+from link_budget.reporting.summaries import selection_tables
 from link_budget.sources.weather import WeatherDownloader
 from link_budget.workflow import steps
 from link_budget.workflow.steps import process_station_link_budget, run_link_step, run_summary_step, run_weather_step
@@ -160,6 +163,28 @@ def test_summaries_are_only_rebuilt_after_new_volumes(tmp_path, monkeypatch):
     assert len(built) == 2
 
 
+def test_the_selection_stores_its_tables(tmp_path):
+    config = short_config(tmp_path)
+    run = prepare_run(config)
+    for station, end in [('vgo', '2024-01-01T00:05Z'), ('iac_esa', '2024-01-01T00:10Z')]:
+        write_pass_volumes(station_volumes().assign(end=pd.to_datetime([end])), run.volumes_file(station), 'code')
+    steps.select_stations(config, 2, exact_up_to=2, swaps_up_to=2)
+    for name in ('network_selection', 'network_selection_swaps', 'network_selection_exact'):
+        assert run.table(name).is_file()
+
+
+def test_network_figures_need_no_exhaustive_search(tmp_path):
+    config = short_config(tmp_path)
+    run = prepare_run(config)
+    for station, end in [('vgo', '2024-01-01T00:05Z'), ('iac_esa', '2024-01-01T00:10Z')]:
+        write_pass_volumes(station_volumes().assign(end=pd.to_datetime([end])), run.volumes_file(station), 'code')
+    steps.select_stations(config, 2, swaps_up_to=2)
+    greedy, swaps, exact = selection_tables(config)
+    assert exact is None
+    references = pd.DataFrame({'station': ['ogs'], 'real_Tbit': [1.]})
+    plt.close(network_curve('test', greedy, swaps, exact, references))
+
+
 def stored_study(tmp_path, **changes):
     """Network study whose runs hold volumes: `a` 1.5 Tbit; `b` and `c` 1 Tbit each, at different times."""
     study = network_study(tmp_path, **changes)
@@ -187,6 +212,60 @@ def test_the_summary_step_writes_the_elevation_closure_and_margin_tables(tmp_pat
     assert margin[['station', 'elevation_from_deg', 'samples']].values.tolist() == [['b', 40, 1], ['c', 40, 1]]
 
 
+def test_the_figures_step_compares_the_site_sets_of_a_study(tmp_path):
+    study = stored_study(tmp_path, selection={}, comparison={})  # Network figures need a grid
+    steps.run_study(study, ('summary', 'figures'))
+    for figure in ('elevation_iss.png', 'refs/annual_iss.png', 'net/monthly/iss/b.png'):
+        assert (study.root/'figures'/figure).is_file()
+    assert plt.get_fignums() == []
+
+
+def test_the_select_step_compares_the_network_with_the_references(tmp_path):
+    study = stored_study(tmp_path)
+    table = prepare_run(run_config(study, 'iss', 'net')).table('comparison')
+    steps.run_study(study, ('summary', 'select'), site_sets=['net'])
+    assert not table.exists()  # The references have no summary yet
+    steps.run_study(study, ('summary', 'select'))
+    comparison = pd.read_csv(table)
+    assert comparison['station'].tolist() == ['A']
+    # Both network stations together match 1.5 Tbit; the best single one (1 Tbit) cannot.
+    assert comparison[['real_Tbit', 'stations_to_match_swaps', 'fewest_proven']].iloc[0].tolist() == [1.5, 2, True]
+
+
+def test_given_networks_are_scheduled_in_the_runs_that_hold_their_stations(tmp_path):
+    study = stored_study(tmp_path)
+    networks = tmp_path/'networks.csv'
+    pd.DataFrame({'n_stations': [1, 2], 'chosen': ['b', 'c + b'], 'real': 0.}).to_csv(networks, index=False)
+    steps.schedule_networks(study, steps.networks_from(path=networks, column='chosen', keep=['n_stations']), 'other')
+    table = pd.read_csv(prepare_run(run_config(study, 'iss', 'net')).table('other'))
+    assert table.columns.tolist() == ['n_stations', 'stations', *SCENARIOS]
+    assert table['real'].tolist() == [1e6, 2e6]  # b and c pass at different times
+    assert not prepare_run(run_config(study, 'iss', 'refs')).table('other').exists()  # refs holds neither
+    steps.schedule_networks(study, steps.networks_from(['a']), 'single')
+    assert pd.read_csv(prepare_run(run_config(study, 'iss', 'refs')).table('single'))['real'].tolist() == [1.5e6]
+
+
+@pytest.mark.parametrize('networks, name, options, message', [
+    (['a'], 'annual', {}, 'cannot name'),
+    (['a'], '../out', {}, 'cannot name'),
+    (['a', 'a'], 'demo', {}, 'repeat'),
+    (['x'], 'demo', {}, 'No site set'),
+    (['a'], 'demo', {'site_sets': ['net']}, 'Unknown stations'),
+])
+def test_schedules_reject_what_they_cannot_evaluate(tmp_path, networks, name, options, message):
+    with pytest.raises(ValueError, match=message):
+        steps.schedule_networks(stored_study(tmp_path), steps.networks_from(networks), name, **options)
+
+
+def test_kept_columns_must_identify_networks(tmp_path):
+    networks = tmp_path/'networks.csv'
+    pd.DataFrame({'stations': ['b'], 'real': [1.]}).to_csv(networks, index=False)
+    with pytest.raises(ValueError, match='no column size'):
+        steps.networks_from(path=networks, keep=['size'])
+    with pytest.raises(ValueError, match='clash'):
+        steps.networks_from(path=networks, keep=['real'])
+
+
 def test_the_orbits_step_tabulates_every_stored_orbit_of_the_study(tmp_path, monkeypatch):
     study = network_study(tmp_path, period={'start': '2024-01-01', 'end': '2024-01-01'})
     archive = DataStore(run_config(study, 'iss', 'refs')).orbital_file
@@ -201,3 +280,8 @@ def test_the_orbits_step_tabulates_every_stored_orbit_of_the_study(tmp_path, mon
     # The orbits need no sites, so a grid that is not generated yet cannot stop them
     assert [(config['satellite']['cat_id'], 'locations' in config) for config in downloaded] == [(25544, False)]
     assert table[['satellite', 'name', 'element_sets', 'inclination_deg']].iloc[0].tolist() == ['iss', 'ISS', 2, 51.6]
+
+
+def test_unknown_stations_are_rejected():
+    with pytest.raises(ValueError, match='omt'):
+        steps._restricted({'vgo': {}}, ['vgo', 'omt'])
